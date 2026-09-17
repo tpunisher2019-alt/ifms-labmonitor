@@ -1,86 +1,104 @@
-# IFMS LabMonitor Python 0.1.0 — piloto
+# IFMS LabMonitor Python 3.0.0
 
-Versão experimental, não substitui automaticamente o agente 2.3.4.
-Não instale nos 150 PCs ainda. Primeiro valide em uma máquina de teste.
+Agente conectado ao mesmo Supabase e painel existente. Esta é a primeira
+versão candidata à substituição do agente PowerShell, não uma implantação
+automática nos laboratórios. Valide primeiro em UM computador de teste.
 
-## Implementado
+## Recursos migrados
 
-- Núcleo compartilhado Windows/Linux, identificação física e MAC da rede ativa.
-- Detecção dos processos proibidos da política atual, com contexto do usuário.
-- Ocorrências de início/fim do processo, sem registrar todos os logins.
-- Fila SQLite persistente: confirmação do servidor antes de remover registros.
-- Cadastro e sincronização com o protocolo existente do Supabase.
-- Inventário de máquina apenas mediante solicitação do painel (HKLM/dpkg).
-- Hospedagem opcional em serviço Windows ou systemd Debian/Ubuntu.
+- Serviço no boot, mesmo sem alguém logado.
+- Cadastro autenticado por dispositivo, identificação física/MAC da rede ativa
+  e IP local. Máquina nova aguarda autorização; conhecida segue a regra atual.
+- Ocorrências de início/fim de processos proibidos, com usuário e sessão.
+  Chrome e programas sem regra não geram logs indiscriminados de execução.
+- Alteração de papel de parede: registro de fingerprints, sem armazenar imagem.
+  Windows: perfil de cada sessão Explorer; Linux: sessão GNOME via D-Bus.
+- Inventário solicitado pelo site, sem coleta periódica: Windows HKLM/HKU,
+  Debian/Ubuntu dpkg. Não inventaria software de perfis Windows descarregados.
+- Fila SQLite persistente, lotes de 100, limite de 10.000 registros e confirmação
+  antes de removê-los. Dados ficam protegidos de usuários comuns.
+- Atualização Python pelo protocolo remoto existente, somente versão superior,
+  armazenamento HTTPS do projeto, SHA-256, manifesto/arquivos permitidos,
+  backup, reinício do serviço e restauração em caso de falha.
+- Renomeação Windows pelo nome/MAC definido no site; recusa máquinas no domínio
+  e agenda reinicialização em 60 segundos. Linux não recebe atribuição de nome
+  pelo servidor atual, assim como antes desta migração.
 
-## Limitações importantes
+Não inclui as sugestões ainda não aprovadas para implementação: tela de
+ocorrência única clicável, decisões de autorizar softwares e bloqueio de apps.
+Não captura teclas, telas, senhas ou imagens dos estudantes.
 
-Nesta primeira versão NÃO há monitor de papel de parede, lista de programas
-desconhecidos, inventário de aplicativos por usuário, atualização remota do
-próprio piloto, renomeação/reinicialização nem migração do histórico local antigo.
-Atualizações remotas recebidas são recusadas; nomes remotos não são aplicados.
-Não é um executável independente: requer Python 3.11+ e as dependências fixadas.
-Windows foi validado localmente em modo offline; serviço como SYSTEM e Debian
-precisam de validação real. GNOME não é monitorado nesta versão.
+## Windows 64 bits
 
-## Teste sem alterar o servidor
+Extraia o ZIP e execute install.bat; confirme a elevação de administrador.
+O pacote inclui instalador oficial Python 3.14.6 com assinatura verificada,
+psutil e pywin32. Não exige instalação manual de Python. Reutiliza Python 3.14
+compatível instalado para todos os usuários quando disponível.
 
-O config.json vem com enabled=false. Execute:
+Instala em C:\ProgramData\IFMS\LabMonitorPython; serviço IFMSLabMonitorPython.
+O envio vem HABILITADO; não é necessário editar config.json. O serviço inicia
+agora e no boot. Máquina nova pode ficar pendente até aprovação no painel.
 
-```text
-python -m venv .venv
-.venv\Scripts\python.exe -m pip install -r requirements.txt
-.venv\Scripts\python.exe agent.py --diagnose
-.venv\Scripts\python.exe agent.py --once
-```
+Se houver agente antigo no caminho padrão C:\ProgramData\IFMS\LabMonitor,
+o instalador para/desabilita suas duas tarefas, importa a credencial e os
+eventos pendentes sem trocar seus IDs e mantém TODOS os arquivos antigos.
+Falha ao migrar/iniciar reativa as tarefas antigas. Instalação customizada
+precisa de parada e migração explícitas: agent.py --migrate-legacy CAMINHO.
+O piloto Python anterior é parado/desabilitado, mas seus dados não são
+importados automaticamente: nunca foi destinado ao uso em produção.
 
-No Linux, use .venv/bin/python. No repositório, a política vem de ../config;
-o ZIP inclui policy.json. Dados ficam em data/, isolados do agente PowerShell.
-O diagnóstico só consulta a máquina: não envia informações ao Supabase.
+Uma instalação Python já existente não é sobrescrita. Para atualizá-la,
+use pacote remoto Python compatível. Veja install.log e service.log na pasta
+instalada; consulte data/state.sqlite3 para last_sync sem expor credenciais.
 
-## Serviço Windows de teste
+## Debian 12+/Ubuntu 24.04+, GNOME, sem sudo
 
-Extraia o ZIP e dê dois cliques em install.bat. Confirme a permissão de
-administrador do Windows. O instalador reutiliza Python compatível instalado
-para todos os usuários, ou baixa Python 3.14.6 oficial e verifica sua assinatura.
-Requer internet para baixar Python/dependências. Cria e inicia o serviço,
-mas mantém o envio ao site DESABILITADO. Não para ou altera o agente antigo.
-Uma instalação existente não será sobrescrita. Arquivos ficam em C:\ProgramData\IFMS\LabMonitorPythonPreview,
-com acesso restrito a administradores e SYSTEM.
-Inicie IFMSLabMonitorPythonPreview pela ferramenta Serviços quando estiver
-pronto. Para parar/remover o serviço, use service.py stop/remove com o Python
-do ambiente instalado. Os dados locais não são apagados automaticamente.
-
-## Debian/Ubuntu usando su, sem sudo
-
-```text
+```sh
 su -
-cd /caminho/do/pacote
+cd /caminho/da/pasta-extraida
 sh install.sh
 ```
 
-O instalador instala Python/venv e certificados via apt-get, instala as
-dependências e habilita/inicia o serviço automaticamente. Requer internet,
-systemd e Python 3.11+ disponível nos repositórios (Debian 12+ ou Ubuntu 24.04+).
-Não exige sudo nem alterações no GNOME. Mantém o envio ao site DESABILITADO
-e não altera o agente antigo. Dados em
-/opt/ifms-labmonitor-python-preview/data, acessíveis somente por root.
+Instala Python 3.11+ nativo do sistema e venv por apt, certificados, ferramentas
+GNOME e dependências. O pacote inclui psutil Linux x86_64; outros ambientes
+podem exigir download da dependência. Requer internet para apt-get.
+Serviço labmonitor-python.service, pasta /opt/ifms-labmonitor-python.
+Envio ao site HABILITADO e início automático no boot, sem sudo.
 
-## Teste conectado — escolha explícita
+Não há migração automática de agentes Linux antigos fora do protocolo
+PowerShell. Pare a versão antiga antes de iniciar a nova; preserve seus dados.
+Para logs: journalctl -u labmonitor-python.service. sh uninstall.sh desabilita
+o serviço, preservando todos os arquivos. Ambientes gráficos diferentes do
+GNOME precisam de adaptação/teste específico de papel de parede.
 
-1. Pare o agente antigo na máquina de teste. NÃO desinstale ou apague os dados.
-2. Proteja a pasta de dados (use os instaladores para um teste como serviço).
-3. No config.json instalado, altere enabled para true e allowEnrollment para true
-   (Linux: acrescente --allow-enrollment ao ExecStart e recarregue systemd).
-4. Inicie o piloto e aprove no painel se solicitado.
+## Atualização e segurança
 
-ATENÇÃO: numa máquina conhecida, o servidor pode liberar automaticamente e
-ROTACIONAR a credencial do cadastro antigo. O piloto verifica se outro agente
-está ativo, mas não use os dois conectados simultaneamente. Para voltar ao
-agente estável, pare o piloto e reinstale o pacote estável conforme o fluxo
-de recadastro. Não copie a pasta data para a imagem Clonezilla.
+Pacotes PowerShell NÃO atualizam este agente, e pacotes Python NÃO devem ser
+enviados a agentes PowerShell. A primeira migração 2.x -> Python 3.x é manual.
+Somente futuras versões Python superiores, com manifesto runtime=python,
+podem atualizar remotamente. No Linux, o botão remoto é habilitado somente
+para pacotes e máquinas Python 3.x; as versões Linux antigas continuam manuais.
+Não execute os agentes antigo e novo conectados ao mesmo tempo.
 
-Não há senha de administrador nem chave service_role no pacote. O servidor
-continua verificando a credencial própria e hardware/MAC da máquina.
-Sincronização mínima de 20 minutos; fila limitada a 10.000 itens, sem descarte
-silencioso ao atingir o limite. Nenhuma tela, tecla ou imagem é capturada.
+SHA-256 detecta pacote diferente do publicado, mas NÃO substitui assinatura
+independente contra invasão da conta Supabase. allowChecksumOnly=true mantém
+a política de hash utilizada no sistema atual. Para desabilitar a atualização
+na máquina, configure updates.enabled=false; o controle do site também continua
+valendo. Nenhuma chave administrativa é distribuída; apenas a chave pública.
+
+Nunca clone a pasta data/ com Clonezilla: a credencial deve pertencer a um único
+hardware. O agente e o servidor conferem a identidade e recusam divergências.
+O cadastro conhecido segue hardware/MAC, nunca apenas IP ou nome.
+
+## Validação antes de distribuição
+
+Testes automatizados cobrem protocolo, fila, hardware, papel de parede,
+nomes, inventário solicitado e validação de pacotes. Detecção nativa no Windows
+é verificada localmente sem instalação em massa. Serviço como SYSTEM,
+renomeação/reboot, rollback remoto e Debian/GNOME exigem validação de ponta
+a ponta num PC de teste antes de chamar esta versão de produção homologada.
+
+Para consultar apenas identidade: python agent.py --diagnose (não envia).
+Para teste offline, faça uma cópia de config.json com enabled=false e rode
+python agent.py --config config-offline.json --once --data PASTA-DE-TESTE.
+Não use --once com a configuração conectada para testes sem autorização.

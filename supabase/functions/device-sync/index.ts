@@ -287,21 +287,24 @@ Deno.serve(async (request) => {
     for (const item of Array.isArray(body.items) ? body.items : []) {
       if (item.kind === "event" && item.payload?.eventId) {
         const e = item.payload;
-        await db.from("device_events").upsert({
+        const { error: eventError } = await db.from("device_events").upsert({
           event_id: e.eventId, device_id: deviceId, occurred_at: e.timestampUtc,
           event_type: e.type, session_key: e.sessionKey, session_id: e.sessionId,
           user_name: e.user, payload: e.data ?? {},
         }, { onConflict: "event_id", ignoreDuplicates: true });
+        if (eventError) return json({ error: "event_store_failed" }, 503);
       } else if (item.kind === "name_result" && item.payload?.revision) {
-        await db.from("device_name_bindings").update({
+        const { error: nameResultError } = await db.from("device_name_bindings").update({
           status: item.payload.status === "reboot_pending" ? "reboot_pending" : "failed",
           result_message: String(item.payload.message ?? "").slice(0, 1000),
         }).eq("device_id", deviceId).eq("mac", item.payload.mac).eq("revision", item.payload.revision);
+        if (nameResultError) return json({ error: "name_result_store_failed" }, 503);
       } else if (item.kind === "job_result" && item.payload?.jobId) {
-        await db.from("device_jobs").update({
+        const { error: jobResultError } = await db.from("device_jobs").update({
           status: item.payload.status === "succeeded" ? "succeeded" : "failed",
           completed_at: new Date().toISOString(), result: item.payload,
         }).eq("job_id", item.payload.jobId).eq("device_id", deviceId);
+        if (jobResultError) return json({ error: "job_result_store_failed" }, 503);
       }
     }
 
@@ -313,14 +316,22 @@ Deno.serve(async (request) => {
         architecture: s.architecture, product_code: s.productCode,
         estimated_size_kb: s.estimatedSizeKb, last_seen_at: now,
       }));
-      if (rows.length) await db.from("software_inventory").upsert(rows, { onConflict: "device_id,inventory_key" });
-      const { data: existing } = await db.from("software_inventory").select("inventory_key").eq("device_id", deviceId);
+      if (rows.length) {
+        const { error: inventoryError } = await db.from("software_inventory").upsert(rows, { onConflict: "device_id,inventory_key" });
+        if (inventoryError) return json({ error: "inventory_store_failed" }, 503);
+      }
+      const { data: existing, error: inventoryLookupError } = await db.from("software_inventory").select("inventory_key").eq("device_id", deviceId);
+      if (inventoryLookupError) return json({ error: "inventory_lookup_failed" }, 503);
       const current = new Set(rows.map((r: { inventory_key: string }) => r.inventory_key));
       const removed = (existing ?? []).filter((r) => !current.has(r.inventory_key)).map((r) => r.inventory_key);
-      if (removed.length) await db.from("software_inventory").delete().eq("device_id", deviceId).in("inventory_key", removed);
-      await db.from("devices").update({
+      if (removed.length) {
+        const { error: inventoryDeleteError } = await db.from("software_inventory").delete().eq("device_id", deviceId).in("inventory_key", removed);
+        if (inventoryDeleteError) return json({ error: "inventory_cleanup_failed" }, 503);
+      }
+      const { error: inventoryDeviceError } = await db.from("devices").update({
         inventory_collected_at: body.inventory.collectedAtUtc, inventory_hash: body.inventory.inventoryHash,
       }).eq("id", deviceId);
+      if (inventoryDeviceError) return json({ error: "inventory_device_store_failed" }, 503);
     }
 
     const leaseCutoff = new Date(Date.now() - 15 * 60 * 1000).toISOString();
@@ -342,6 +353,14 @@ Deno.serve(async (request) => {
         const { data: release } = await db.from("agent_releases").select("version,storage_path,sha256,active,platform")
           .eq("id", payload.releaseId).eq("active", true).maybeSingle();
         if (!release) continue;
+        // Python 3.x is a new agent family. Never send its files to PowerShell
+        // (or legacy Linux 1.x); the initial migration uses the full installer.
+        const releasePython = /^python\//.test(release.storage_path);
+        const sourcePython = body.agentRuntime === "python";
+        if (releasePython !== sourcePython) {
+          await db.from("device_jobs").update({status:"failed",completed_at:new Date().toISOString(),result:{status:"failed",message:"Pacote de outra família de agente. A migração inicial para Python exige o instalador completo."}}).eq("job_id",job.id).eq("device_id",deviceId).eq("status","pending");
+          continue;
+        }
         const sourceVersion = String(body.agentVersion ?? "").replace(/^v/, "").split(".").map(Number);
         const legacySource = sourceVersion.length !== 3 || sourceVersion.some((part) => !Number.isInteger(part))
           || sourceVersion[0] < 2 || (sourceVersion[0] === 2 && (sourceVersion[1] < 3 || (sourceVersion[1] === 3 && sourceVersion[2] < 2)));

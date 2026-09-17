@@ -1,3 +1,5 @@
 python-agent/install-linux.sh text eol=lf
 python-agent/install.sh text eol=lf
+python-agent/uninstall.sh text eol=lf
 python-agent/labmonitor-python-preview.service text eol=lf
+python-agent/labmonitor-python.service text eol=lf

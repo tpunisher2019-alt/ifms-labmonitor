@@ -1,4 +1,5 @@
 param([string]$OutputDirectory = (Join-Path (Split-Path $PSScriptRoot -Parent) 'outputs'))
+throw 'O piloto 0.1.0 foi substituído. Use tools/New-PythonRelease.ps1 para gerar os pacotes Python 3.x conectados.'
 $ErrorActionPreference = 'Stop'
 $project = Split-Path $PSScriptRoot -Parent
 $stage = Join-Path ([IO.Path]::GetTempPath()) ('lm-python-package-' + [Guid]::NewGuid().ToString('N'))

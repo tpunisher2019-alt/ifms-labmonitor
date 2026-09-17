@@ -13,9 +13,12 @@ const ago = (iso) => { const minutes = Math.max(0, Math.round((Date.now() - new 
 const formatBytes = (bytes) => { const value = Number(bytes || 0); if (value < 1024) return `${value} bytes`; if (value < 1048576) return `${(value / 1024).toFixed(1)} KB`; if (value < 1073741824) return `${(value / 1048576).toFixed(1)} MB`; return `${(value / 1073741824).toFixed(2)} GB`; };
 const platformFromOs = (value) => { const os = String(value || "").trim().toLowerCase(); if (os.startsWith("win")) return "windows"; if (["linux", "debian", "ubuntu"].includes(os)) return "linux"; return os; };
 const platformLabel = (value) => value === "windows" ? "Windows" : "Linux";
-const compatibleUpdateDevices = () => state.devices.filter((device) => platformFromOs(device.os_type) === state.updatePlatform);
+// The 3.x agent family is Python; initial migration from 1.x/2.x is manual.
+const pythonVersion = (value) => /^v?\d+\.\d+\.\d+$/.test(String(value || "")) && Number(String(value).replace(/^v/,"").split(".")[0]) >= 3;
+const selectedRelease = () => state.releases.find((release) => release.id === $("release-select").value);
+const compatibleUpdateDevices = () => state.devices.filter((device) => platformFromOs(device.os_type) === state.updatePlatform && (!selectedRelease() || pythonVersion(device.agent_version) === pythonVersion(selectedRelease().version)));
 const compatibleSelectedIds = () => compatibleUpdateDevices().filter((device) => state.selected.has(device.id)).map((device) => device.id);
-const remoteUpdateSupported = () => state.updatePlatform === "windows";
+const remoteUpdateSupported = () => state.updatePlatform === "windows" || pythonVersion(selectedRelease()?.version);
 
 function message(text, error = false) { const el = $("app-message"); el.textContent = text; el.className = `message${error ? " error" : ""}`; el.hidden = !text; }
 function loginMessage(text) { const el = $("login-message"); el.textContent = text; el.hidden = !text; }
@@ -160,7 +163,17 @@ async function decideRequests(status) {
 }
 
 function renderSoftware() { const query = $("software-search").value.trim().toLowerCase(); const device = $("software-device").value; const rows = state.software.filter((s) => (!device || s.device_id === device) && (!query || s.name.toLowerCase().includes(query) || (s.publisher || "").toLowerCase().includes(query))); $("software-rows").innerHTML = rows.map((s) => `<tr><td><b>${esc(s.name)}</b></td><td>${esc(s.version)}</td><td>${esc(s.publisher)}</td><td>${esc(s.devices?.hostname)}</td><td>${esc(s.scope)}</td><td>${esc(s.architecture)}</td></tr>`).join("") || emptyRow(6, "Nenhum software encontrado."); }
-function updateActionButtons() { $("inventory-refresh").disabled = !state.selected.size; $("download-release").disabled = !$("release-select").value; $("send-update").disabled = !remoteUpdateSupported() || !state.remoteUpdatesEnabled || !compatibleSelectedIds().length || !$("release-select").value; }
+function updateActionButtons() {
+  $("inventory-refresh").disabled = !state.selected.size;
+  $("download-release").disabled = !$("release-select").value;
+  $("send-update").disabled = !remoteUpdateSupported() || !state.remoteUpdatesEnabled || !compatibleSelectedIds().length || !$("release-select").value;
+  $("send-update").textContent = remoteUpdateSupported() ? "Aplicar atualização" : "Instalação manual";
+  $("toggle-remote-updates").hidden = !remoteUpdateSupported();
+  $("remote-update-status").textContent = remoteUpdateSupported() ? (state.remoteUpdatesEnabled ? "Atualizações habilitadas" : "Atualizações desabilitadas") : "Linux antigo: instalação manual";
+  $("remote-update-status").className = `badge ${remoteUpdateSupported() && state.remoteUpdatesEnabled ? "active" : "inactive"}`;
+  const compatible = new Set(compatibleUpdateDevices().map((device)=>device.id));
+  document.querySelectorAll("#update-device-rows .device-check").forEach((box)=>{ box.disabled = !compatible.has(box.dataset.device); box.title = box.disabled ? "A migração inicial para Python exige o instalador completo." : ""; });
+}
 function bindDeviceChecks() { document.querySelectorAll(".device-check").forEach((box) => box.addEventListener("change", () => { box.checked ? state.selected.add(box.dataset.device) : state.selected.delete(box.dataset.device); document.querySelectorAll(`.device-check[data-device="${CSS.escape(box.dataset.device)}"]`).forEach((peer) => { peer.checked = box.checked; }); updateActionButtons(); })); updateActionButtons(); }
 
 async function createJob(type, releaseId) {

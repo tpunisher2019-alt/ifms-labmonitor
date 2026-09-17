@@ -9,9 +9,9 @@ import win32serviceutil
 
 
 class LabMonitorPreview(win32serviceutil.ServiceFramework):
-    _svc_name_ = 'IFMSLabMonitorPythonPreview'
-    _svc_display_name_ = 'IFMS LabMonitor Python — Piloto'
-    _svc_description_ = 'Agente experimental isolado; não substitui o agente estável.'
+    _svc_name_ = 'IFMSLabMonitorPython'
+    _svc_display_name_ = 'IFMS LabMonitor Python'
+    _svc_description_ = 'Monitoramento de ocorrências e inventário sob solicitação do IFMS.'
 
     def __init__(self, args):
         super().__init__(args)
