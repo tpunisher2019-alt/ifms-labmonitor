@@ -2,7 +2,7 @@ import { createClient } from "https://cdn.jsdelivr.net/npm/@supabase/supabase-js
 
 const config = window.LABMONITOR_CONFIG || {};
 const configured = /^https:\/\/.+\.supabase\.co$/.test(config.supabaseUrl || "") && !String(config.publishableKey || "").includes("SUBSTITUA");
-const supabase = configured ? createClient(config.supabaseUrl, config.publishableKey, { auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true } }) : null;
+const supabase = configured ? createClient(config.supabaseUrl, config.publishableKey, { auth: { flowType: "pkce", persistSession: true, autoRefreshToken: true, detectSessionInUrl: true } }) : null;
 const $ = (id) => document.getElementById(id);
 const state = { profile: null, devices: [], events: [], software: [], releases: [], jobs: [], requests: [], storageMetrics: null, selected: new Set(), selectedRequests: new Set(), retentionDays: 90, remoteUpdatesEnabled: true, autoAuthorizeKnownDevices: true, updatePlatform: "windows" };
 const eventLabels = { ProhibitedApplicationDetected: "Aplicativo proibido detectado", ProhibitedApplicationStopped: "Aplicativo proibido encerrado", SuspiciousApplicationDetected: "Aplicativo suspeito detectado", SuspiciousApplicationStopped: "Aplicativo suspeito encerrado", WallpaperChanged: "Papel de parede alterado" };
@@ -30,14 +30,52 @@ function emptyRow(columns, text) { return `<tr><td colspan="${columns}"><div cla
 
 async function start() {
   if (!configured) { loginMessage("A conexão com o Supabase ainda está sendo configurada."); return; }
+  const callback = /[?#&](code|error)=/.test(location.href);
+  checkGoogle();
   const { data: { session } } = await supabase.auth.getSession();
+  if (callback) history.replaceState(null, "", location.pathname);
   if (session) await enterApp(session.user);
+  else if (callback) loginMessage("Não foi possível entrar. Confira se a conta do IFMS foi autorizada e tente novamente.");
   supabase.auth.onAuthStateChange((_event, nextSession) => { if (!nextSession) showLogin(); });
 }
+
+async function checkGoogle() {
+  try {
+    const response = await fetch(config.supabaseUrl + "/auth/v1/settings", { headers: { apikey: config.publishableKey }, cache: "no-store" });
+    if (!response.ok) throw Error();
+    const ready = (await response.json()).external.google === true;
+    $("google-login").disabled = !ready;
+    $("legacy-access").hidden = ready;
+    $("legacy-access").open = !ready;
+    $("google-status").textContent = ready ? "" : "Google em configuração. Contas anteriores ainda podem entrar com senha.";
+    if (!ready) $("user-info").textContent = "Você pode autorizar contas agora. Novos usuários só poderão entrar quando o Google for ativado.";
+  } catch {
+    $("google-status").textContent = "Não foi possível consultar o Google. Recarregue a página.";
+  }
+}
+
+$("google-login").addEventListener("click", async () => {
+  loginMessage("");
+  try {
+    const { error } = await supabase.auth.signInWithOAuth({
+      provider: "google",
+      options: { redirectTo: location.origin + location.pathname, queryParams: { hd: "ifms.edu.br", prompt: "select_account" } }
+    });
+    if (error) throw error;
+  } catch { loginMessage("Não foi possível abrir o Google. Tente novamente."); }
+});
 
 async function enterApp(user) {
   const { data: profile, error } = await supabase.from("profiles").select("id,email,full_name,role,active").eq("id", user.id).single();
   if (error || !profile?.active) { await supabase.auth.signOut(); loginMessage("Seu acesso ainda não foi autorizado pelo administrador."); return; }
+  if (user.identities?.some(i => i.provider === "google")) {
+    const { data, error } = await supabase.rpc("confirm_google_login");
+    if (error || !data) {
+      await supabase.auth.signOut({ scope: "local" });
+      loginMessage("Entre pelo Google com a conta institucional autorizada.");
+      return;
+    }
+  }
   state.profile = profile;
   $("login-view").hidden = true; $("app-view").hidden = false;
   $("profile-name").textContent = profile.full_name; $("profile-role").textContent = profile.role === "admin" ? "Administrador" : "Monitor";
@@ -209,7 +247,17 @@ function renderMachineNames() {
   }));
 }
 async function downloadRelease() { const releaseId = $("release-select").value; if (!releaseId) return; const button = $("download-release"); button.disabled = true; button.textContent = "Preparando..."; try { const result = await adminFunction("release_download", { releaseId }); if (!result?.downloadUrl) throw new Error("missing_download_url"); const link = document.createElement("a"); link.href = result.downloadUrl; link.download = result.fileName || "IFMS-LabMonitor.zip"; document.body.appendChild(link); link.click(); link.remove(); message("Download solicitado ao GitHub."); } catch { message("Não foi possível preparar o download desta versão.", true); } finally { button.textContent = "Baixar versão"; updateActionButtons(); } }
-async function loadUsers() { try { const data = await adminFunction("list"); message(""); $("user-rows").innerHTML = (data.users || []).map((u) => `<tr><td><b>${esc(u.full_name)}</b></td><td>${esc(u.email)}</td><td><span class="badge ${esc(u.role)}">${u.role === "admin" ? "Administrador" : "Monitor"}</span></td><td><span class="badge ${u.active ? "active" : "inactive"}">${u.active ? "Ativo" : "Inativo"}</span></td><td><div class="user-actions"><button class="button user-toggle" data-id="${esc(u.id)}" data-active="${!u.active}" ${u.id === state.profile.id ? "disabled" : ""}>${u.active ? "Desativar" : "Reativar"}</button><button class="button danger user-delete" data-id="${esc(u.id)}" data-name="${esc(u.full_name)}" ${u.id === state.profile.id ? "disabled" : ""}>Remover</button></div></td></tr>`).join("") || emptyRow(5, "Nenhum usuário cadastrado."); document.querySelectorAll(".user-toggle").forEach((button) => button.addEventListener("click", async () => { await adminFunction("update", { userId: button.dataset.id, active: button.dataset.active === "true" }); await loadUsers(); })); document.querySelectorAll(".user-delete").forEach((button) => button.addEventListener("click", async () => { if (!window.confirm(`Remover permanentemente o usuário ${button.dataset.name}?`)) return; try { await adminFunction("delete", { userId: button.dataset.id }); message("Usuário removido permanentemente."); await loadUsers(); } catch { message("Não foi possível remover o usuário. O último administrador não pode ser excluído.", true); } })); } catch { message("Não foi possível carregar os usuários.", true); } }
+async function loadUsers() { try { const data = await adminFunction("list"); message(""); $("user-rows").innerHTML = (data.users || []).map((u) => `<tr><td><b>${esc(u.full_name)}</b></td><td>${esc(u.email)}</td><td><button class="button edit-siape" data-id="${esc(u.id)}" data-siape="${esc(u.siape || "")}" title="Editar SIAPE">${esc(u.siape || "Informar")}</button></td><td><span class="badge ${esc(u.role)}">${u.role === "admin" ? "Administrador" : "Monitor"}</span></td><td><span class="badge ${u.active ? "active" : "inactive"}">${u.active ? "Ativo" : "Inativo"}</span></td><td><div class="user-actions"><button class="button user-toggle" data-id="${esc(u.id)}" data-active="${!u.active}" ${u.id === state.profile.id || u.email === "gabriel.barros@ifms.edu.br" ? "disabled" : ""}>${u.active ? "Desativar" : "Reativar"}</button><button class="button danger user-delete" data-id="${esc(u.id)}" data-name="${esc(u.full_name)}" ${u.id === state.profile.id || u.email === "gabriel.barros@ifms.edu.br" ? "disabled" : ""}>Remover</button></div></td></tr>`).join("") || emptyRow(6, "Nenhum usuário cadastrado.");
+  document.querySelectorAll(".edit-siape").forEach(button => button.addEventListener("click", async () => {
+    const siape = window.prompt("SIAPE (7 ou 8 dígitos). Deixe em branco para remover.", button.dataset.siape);
+    if (siape === null) return;
+    if (siape.trim() && !/^\d{7,8}$/.test(siape.trim())) return message("Informe 7 ou 8 dígitos.", true);
+    try {
+      await adminFunction("siape", { userId: button.dataset.id, siape: siape.trim() });
+      await loadUsers();
+    } catch { message("Não foi possível salvar. Verifique se o SIAPE já está cadastrado.", true); }
+  }));
+  document.querySelectorAll(".user-toggle").forEach((button) => button.addEventListener("click", async () => { await adminFunction("update", { userId: button.dataset.id, active: button.dataset.active === "true" }); await loadUsers(); })); document.querySelectorAll(".user-delete").forEach((button) => button.addEventListener("click", async () => { if (!window.confirm(`Excluir a conta e o perfil de ${button.dataset.name} do LabMonitor? A conta Google não será alterada.`)) return; try { await adminFunction("delete", { userId: button.dataset.id }); await loadUsers(); message("Conta e perfil excluídos do LabMonitor."); } catch { message("Exclusão não confirmada. Atualize a lista antes de tentar novamente.", true); } })); } catch { message("Não foi possível carregar os usuários.", true); } }
 
 $("login-form").addEventListener("submit", async (event) => { event.preventDefault(); loginMessage(""); const { data, error } = await supabase.auth.signInWithPassword({ email: $("login-email").value.trim(), password: $("login-password").value }); if (error) return loginMessage("E-mail ou senha inválidos."); await enterApp(data.user); });
 $("logout-button").addEventListener("click", async () => { await supabase.auth.signOut(); showLogin(); });
@@ -223,6 +271,6 @@ $("request-check-all").addEventListener("change", (event) => { document.querySel
 $("approve-requests").addEventListener("click", () => decideRequests("approved"));
 $("reject-requests").addEventListener("click", () => decideRequests("rejected"));
 $("save-retention").addEventListener("click", async () => { const { error } = await supabase.from("system_settings").update({ event_retention_days: Number($("retention-days").value), updated_at: new Date().toISOString(), updated_by: state.profile.email }).eq("id", true); message(error ? "Não foi possível salvar a política." : "Política de retenção salva.", Boolean(error)); });
-$("user-form").addEventListener("submit", async (event) => { event.preventDefault(); try { await adminFunction("create", { fullName: $("user-name").value.trim(), email: $("user-email").value.trim(), password: $("user-password").value, role: $("user-role").value }); event.target.reset(); message("Usuário cadastrado com sucesso."); await loadUsers(); } catch { message("Não foi possível cadastrar. Confira o e-mail institucional e a senha.", true); } });
+$("user-form").addEventListener("submit", async (event) => { event.preventDefault(); try { await adminFunction("create", { fullName: $("user-name").value.trim(), email: $("user-email").value.trim(), role: $("user-role").value }); event.target.reset(); await loadUsers(); message("Conta autorizada para entrar pelo Google."); } catch { message("Não foi possível cadastrar. Use um e-mail @ifms.edu.br que ainda não esteja cadastrado.", true); } });
 
 start();

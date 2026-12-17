@@ -22,12 +22,17 @@ test("renderiza o login protegido do LabMonitor", async () => {
   assert.doesNotMatch(html, /codex-preview|SkeletonPreview/);
 });
 
-test("aceita senha temporária baseada em SIAPE com 7 caracteres", async () => {
+test("autoriza o e-mail institucional sem solicitar senha temporária", async () => {
   const page = await readFile(new URL("../github-pages/index.html", import.meta.url), "utf8");
   const edgeFunction = await readFile(new URL("../../supabase/functions/admin-users/index.ts", import.meta.url), "utf8");
 
-  assert.match(page, /id="user-password"[^>]+minlength="7"/);
-  assert.match(edgeFunction, /password\.length<7/);
+  const app = await readFile(new URL("../github-pages/app.js", import.meta.url), "utf8");
+  assert.doesNotMatch(page, /user-password|Senha temporária/);
+  assert.match(page, /id="google-login"/);
+  assert.match(app, /provider: "google"/);
+  assert.match(app, /confirm_google_login/);
+  assert.doesNotMatch(edgeFunction, /body\.password|\bpassword:/);
+  assert.match(edgeFunction, /app_metadata:\{labmonitor_role:role\}/);
 });
 
 test("separa inventário de atualizações e permite escolher computadores", async () => {
@@ -40,8 +45,7 @@ test("separa inventário de atualizações e permite escolher computadores", asy
   assert.match(page, />Aplicar atualização</);
   assert.match(page, /id="download-release"[^>]*>Baixar versão</);
   assert.match(app, /adminFunction\("release_download"/);
-  assert.match(app, /remoteUpdateSupported = \(\) => state\.updatePlatform === "windows"/);
-  assert.match(app, /Linux: instalação manual/);
+  assert.match(app, /remoteUpdateSupported = \(\) => \["windows","linux"\]\.includes\(state\.updatePlatform\)/);
   assert.match(app, /job\.jobs\?\.type === "inventory_refresh"/);
   assert.match(app, /job\.jobs\?\.type === "agent_update"/);
 });
@@ -59,9 +63,10 @@ test("oferece remoção protegida de usuários e métricas de armazenamento", as
   assert.match(edgeFunction, /admins\.length<=1/);
   assert.match(edgeFunction, /flatMap\(\(platform\)=>releases\.filter/);
   assert.match(edgeFunction, /\.slice\(0,2\)/);
-  assert.match(edgeFunction, /body:JSON\.stringify\(\{active:true\}\)/);
-  assert.match(edgeFunction, /storage\/v1\/object\/agent-releases/);
-  assert.match(edgeFunction, /prefixes:obsolete\.map/);
+  assert.match(edgeFunction, /auth\.status!==404/);
+  assert.match(edgeFunction, /profiles\.json\(\)\)\.length!==0/);
+  assert.match(edgeFunction, /agent_releases\?id=in\..*method:"DELETE"/);
+  assert.doesNotMatch(edgeFunction, /storage\/v1\/object\/agent-releases/);
   assert.match(edgeFunction, /body\.action==="release_download"/);
   assert.match(edgeFunction, /createSignedUrl\(release\.storage_path,300/);
   assert.match(page, /mantém somente a versão atual e a anterior/);

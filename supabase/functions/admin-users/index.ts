@@ -13,7 +13,8 @@ Deno.serve(async(request)=>{
   const userResponse=await fetch(`${url}/auth/v1/user`,{headers:{apikey:secret,Authorization:authorization}});
   if(!userResponse.ok)return reply({error:"unauthorized"},401);
   const caller=await userResponse.json();
-  const profileResponse=await fetch(`${url}/rest/v1/profiles?id=eq.${encodeURIComponent(caller.id)}&select=id,role,active`,{headers:baseHeaders});
+  const profileResponse=await fetch(`${url}/rest/v1/profiles?id=eq.${encodeURIComponent(caller.id)}&select=id,role,active`,{headers:{apikey:Deno.env.get("SUPABASE_ANON_KEY")!,Authorization:authorization}});
+  if(!profileResponse.ok)return reply({error:"admin_required"},403);
   const [profile]=await profileResponse.json();
   if(!profile?.active||profile.role!=="admin")return reply({error:"admin_required"},403);
   const body=await request.json().catch(()=>({}));
@@ -57,7 +58,7 @@ Deno.serve(async(request)=>{
     return {ok:databaseResponse.ok,error:databaseResponse.ok?null:"release_cleanup_failed",removed:databaseResponse.ok?obsolete.map((release:{version:string})=>release.version):[]};
   };
   if(body.action==="list"){
-    const response=await fetch(`${url}/rest/v1/profiles?select=id,email,full_name,role,active,created_at&order=active.desc,role.asc,full_name.asc`,{headers:baseHeaders});
+    const response=await fetch(`${url}/rest/v1/profiles?select=id,email,full_name,siape,role,active,created_at&order=active.desc,role.asc,full_name.asc`,{headers:baseHeaders});
     return reply({users:await response.json()},response.ok?200:502);
   }
   if(body.action==="metrics"){
@@ -84,13 +85,30 @@ Deno.serve(async(request)=>{
     if(error||!data?.signedUrl)return reply({error:"download_link_failed"},502);
     return reply({downloadUrl:data.signedUrl,fileName,expiresIn:300});
   }
+  if(body.action==="siape"){
+    const id=String(body.userId||""),siape=String(body.siape??"").trim();
+    if(!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id)|| (siape&&!/^[0-9]{7,8}$/.test(siape)))return reply({error:"invalid_input"},400);
+    const response=await fetch(`${url}/rest/v1/profiles?id=eq.${id}&select=id`,{
+      method:"PATCH",headers:{...baseHeaders,Prefer:"return=representation"},
+      body:JSON.stringify({siape:siape||null,updated_at:new Date().toISOString()})
+    });
+    if(!response.ok||(await response.json()).length!==1)return reply({error:"siape_not_saved"},409);
+    return reply({ok:true});
+  }
   if(body.action==="create"){
-    const email=String(body.email||"").trim().toLowerCase(),fullName=String(body.fullName||"").trim(),password=String(body.password||""),role=body.role==="admin"?"admin":body.role==="monitor"?"monitor":"";
-    if(!/^[^\s@]+@ifms\.edu\.br$/i.test(email)||fullName.length<3||password.length<7||!role)return reply({error:"invalid_input"},400);
-    const response=await fetch(`${url}/auth/v1/admin/users`,{method:"POST",headers:baseHeaders,body:JSON.stringify({email,password,email_confirm:true,user_metadata:{full_name:fullName}})});
+    const email=String(body.email||"").trim().toLowerCase(),fullName=String(body.fullName||"").trim(),role=body.role==="admin"?"admin":body.role==="monitor"?"monitor":"";
+    if(!/^[^\s@]+@ifms\.edu\.br$/i.test(email)||fullName.length<3||fullName.length>160||!role)return reply({error:"invalid_input"},400);
+    const response=await fetch(`${url}/auth/v1/admin/users`,{method:"POST",headers:baseHeaders,body:JSON.stringify({email,email_confirm:true,app_metadata:{labmonitor_role:role},user_metadata:{full_name:fullName}})});
     const user=await response.json(); if(!response.ok)return reply({error:"create_failed",detail:user?.msg||user?.message},400);
-    const update=await fetch(`${url}/rest/v1/profiles?id=eq.${encodeURIComponent(user.id)}`,{method:"PATCH",headers:{...baseHeaders,Prefer:"return=minimal"},body:JSON.stringify({full_name:fullName,role,active:true,updated_at:new Date().toISOString()})});
-    return reply({ok:update.ok,id:user.id},update.ok?201:502);
+    return reply({ok:true,id:user.id},201);
+  }
+  if(body.action==="update"||body.action==="delete"){
+    const id=body.userId;
+    if(typeof id!=="string"||! /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(id)||id.toLowerCase()===caller.id)return reply({error:"protected_user"},400);
+    const check=await fetch(`${url}/rest/v1/profiles?id=eq.${id}&select=email`,{headers:baseHeaders});
+    if(!check.ok)return reply({error:"lookup_failed"},502);
+    const [account]=await check.json();
+    if(!account||account.email.toLowerCase()==="gabriel.barros@ifms.edu.br")return reply({error:"protected_user"},403);
   }
   if(body.action==="update"){
     if(!body.userId||body.userId===caller.id)return reply({error:"protected_user"},400);
@@ -113,10 +131,14 @@ Deno.serve(async(request)=>{
       const admins=await adminsResponse.json();
       if(!adminsResponse.ok||admins.length<=1)return reply({error:"last_admin"},400);
     }
-    await fetch(`${url}/auth/v1/admin/users/${encodeURIComponent(userId)}`,{method:"PUT",headers:baseHeaders,body:JSON.stringify({ban_duration:"876000h"})});
     const response=await fetch(`${url}/auth/v1/admin/users/${encodeURIComponent(userId)}`,{method:"DELETE",headers:baseHeaders});
-    const detail=response.ok?null:await response.json().catch(()=>null);
-    return reply({ok:response.ok,detail},response.ok?200:502);
+    if(!response.ok)return reply({error:"delete_failed"},502);
+    const [auth,profiles]=await Promise.all([
+      fetch(`${url}/auth/v1/admin/users/${userId}`,{headers:baseHeaders}),
+      fetch(`${url}/rest/v1/profiles?id=eq.${userId}&select=id`,{headers:baseHeaders})
+    ]);
+    if(auth.status!==404||!profiles.ok||(await profiles.json()).length!==0)return reply({error:"delete_unconfirmed"},502);
+    return reply({ok:true});
   }
   return reply({error:"unknown_action"},400);
 });
