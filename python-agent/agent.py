@@ -18,7 +18,7 @@ import urllib.request
 import uuid
 from datetime import datetime, timezone
 
-VERSION = '1.0.0'
+VERSION = '1.0.1'
 BASE = Path(__file__).resolve().parent
 import platform_features as features
 
@@ -175,7 +175,8 @@ def scan_processes(store, policy):
     for key, item in previous.items():
         if key not in current:
             queue_event(store, 'ProhibitedApplicationStopped', item['user'], item)
-    store.set('observed', current)
+    if previous != current:
+        store.set('observed', current)
 
 
 def queue_event(store, event_type, user, data):
@@ -203,7 +204,8 @@ def scan_wallpapers(store):
                         dict(previousFingerprint=previous[key],currentFingerprint=fingerprint,
                              imageStored=False,sessionId=snapshot['sessionId']))
         current[key] = fingerprint
-    store.set('wallpapers',current)
+    if current != previous:
+        store.set('wallpapers',current)
 
 
 def collect_update_results(store):
@@ -368,12 +370,15 @@ def run(config, root, policy, once=False, allow_enrollment=False):
     store = Store(root)
     client = Client(config) if config.get('enabled') else None
     next_sync = 0
+    next_wallpaper = 0
     retry_after = 0
     (store.root/'running-version').write_text(VERSION,encoding='ascii')
     while True:
         try:
             scan_processes(store, policy)
-            scan_wallpapers(store)
+            if time.monotonic() >= next_wallpaper:
+                scan_wallpapers(store)
+                next_wallpaper = time.monotonic() + 30
             collect_update_results(store)
         except Exception as error:
             print('Coleta pendente:',type(error).__name__,flush=True)
