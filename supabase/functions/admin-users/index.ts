@@ -39,24 +39,19 @@ Deno.serve(async(request)=>{
       if(conflictError)return reply({error:"name_lookup_failed"},502);
       if(conflicting?.length)return reply({error:"hostname_in_use"},409);
     }
-    const {error}=await db.from("device_name_bindings").upsert({mac,device_id:deviceId,desired_hostname:name,revision:crypto.randomUUID(),enabled:body.enabled!==false,status:body.enabled===false?"disabled":device.hostname.toUpperCase()===name?"succeeded":"pending",result_message:null,updated_by:caller.id,updated_at:new Date().toISOString()},{onConflict:"device_id"});
+    const {error}=await db.from("device_name_bindings").upsert({mac,device_id:deviceId,desired_hostname:name,revision:crypto.randomUUID(),enabled:body.enabled!==false,status:body.enabled===false?"disabled":"pending",result_message:null,updated_by:caller.id,updated_at:new Date().toISOString()},{onConflict:"device_id"});
     return reply({ok:!error,error:error?"name_save_failed":null},error?409:200);
   }
   const cleanupReleases=async()=>{
-    const releasesResponse=await fetch(`${url}/rest/v1/agent_releases?select=id,version,platform,storage_path&order=created_at.desc,id.desc`,{headers:baseHeaders});
+    const releasesResponse=await fetch(`${url}/rest/v1/agent_releases?storage_path=like.python%2F*&select=id,version,platform,storage_path&order=created_at.desc,id.desc`,{headers:baseHeaders});
     const releases=await releasesResponse.json().catch(()=>[]);
     if(!releasesResponse.ok)return {ok:false,error:"release_list_failed",removed:[]};
     const retained=["windows","linux"].flatMap((platform)=>releases.filter((release:{platform:string})=>release.platform===platform).slice(0,2));
-    if(retained.length){
-      const retainedIds=retained.map((release:{id:string})=>release.id).join(",");
-      const activateResponse=await fetch(`${url}/rest/v1/agent_releases?id=in.(${encodeURIComponent(retainedIds)})`,{method:"PATCH",headers:{...baseHeaders,Prefer:"return=minimal"},body:JSON.stringify({active:true})});
-      if(!activateResponse.ok)return {ok:false,error:"release_activation_failed",removed:[]};
-    }
+
     const retainedSet=new Set(retained.map((release:{id:string})=>release.id));
     const obsolete=releases.filter((release:{id:string})=>!retainedSet.has(release.id));
     if(!obsolete.length)return {ok:true,removed:[]};
-    const storageResponse=await fetch(`${url}/storage/v1/object/agent-releases`,{method:"DELETE",headers:baseHeaders,body:JSON.stringify({prefixes:obsolete.map((release:{storage_path:string})=>release.storage_path)})});
-    if(!storageResponse.ok)return {ok:false,error:"storage_cleanup_failed",removed:[]};
+    // V1 packages live on GitHub. Only prune the dashboard catalog.
     const ids=obsolete.map((release:{id:string})=>release.id).join(",");
     const databaseResponse=await fetch(`${url}/rest/v1/agent_releases?id=in.(${encodeURIComponent(ids)})`,{method:"DELETE",headers:{...baseHeaders,Prefer:"return=minimal"}});
     return {ok:databaseResponse.ok,error:databaseResponse.ok?null:"release_cleanup_failed",removed:databaseResponse.ok?obsolete.map((release:{version:string})=>release.version):[]};
@@ -79,6 +74,10 @@ Deno.serve(async(request)=>{
     const [release]=await response.json().catch(()=>[]);
     if(!response.ok)return reply({error:"release_lookup_failed"},502);
     if(!release)return reply({error:"release_not_found"},404);
+    if(release.storage_path.startsWith("python/") && /^\d+\.\d+\.\d+$/.test(release.version)){
+      const fileName="IFMS-LabMonitor-Python-"+release.platform+"-"+release.version+".zip";
+      return reply({downloadUrl:"https://github.com/tpunisher2019-alt/ifms-labmonitor/releases/download/python-v"+release.version+"/"+fileName,fileName});
+    }
     const storage=createClient(url,secret,{auth:{persistSession:false,autoRefreshToken:false}});
     const fileName=`IFMS-LabMonitor-${release.platform}-${release.version}.zip`;
     const {data,error}=await storage.storage.from("agent-releases").createSignedUrl(release.storage_path,300,{download:fileName});

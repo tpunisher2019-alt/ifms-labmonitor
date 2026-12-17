@@ -65,7 +65,9 @@ def prepare(job, config, root, current_version):
         raise ValueError('Versão solicitada não é superior à instalada.')
     url = urllib.parse.urlparse(payload.get('downloadUrl',''))
     expected_host = urllib.parse.urlparse(config['supabaseUrl']).hostname
-    if url.scheme != 'https' or url.hostname != expected_host or not url.path.startswith('/storage/v1/object/sign/agent-releases/'):
+    github_path = f"/tpunisher2019-alt/ifms-labmonitor/releases/download/python-v{payload['version']}/IFMS-LabMonitor-Python-{'windows' if os.name=='nt' else 'linux'}-{payload['version']}.zip"
+    github = url.netloc == 'github.com' and url.path == github_path and url.scheme == 'https'
+    if not github and (url.scheme != 'https' or url.hostname != expected_host or not url.path.startswith('/storage/v1/object/sign/agent-releases/')):
         raise ValueError('Download deve vir do armazenamento privado autorizado.')
     if not config.get('updates',{}).get('allowChecksumOnly'):
         raise ValueError('Atualização exige autorização explícita para pacotes validados por SHA-256.')
@@ -74,7 +76,8 @@ def prepare(job, config, root, current_version):
     package = stage/'package.zip'
     request = urllib.request.Request(payload['downloadUrl'])
     with urllib.request.urlopen(request,timeout=120) as response, package.open('wb') as output:
-        if urllib.parse.urlparse(response.url).hostname != expected_host:
+        final = urllib.parse.urlparse(response.url)
+        if final.scheme != 'https' or final.hostname not in (('github.com','release-assets.githubusercontent.com','objects.githubusercontent.com') if github else (expected_host,)):
             raise ValueError('Redirecionamento de download não autorizado.')
         count = 0
         while chunk := response.read(1024*1024):
@@ -92,7 +95,7 @@ def prepare(job, config, root, current_version):
     if os.name == 'nt':
         with (stage/'worker.log').open('a') as log:
             subprocess.Popen(command,stdin=subprocess.DEVNULL,stdout=log,stderr=log,
-                             creationflags=subprocess.CREATE_NO_WINDOW | subprocess.DETACHED_PROCESS)
+                             creationflags=subprocess.CREATE_NO_WINDOW)
     else:
         subprocess.run(['systemd-run','--unit=labmonitor-python-update-'+uuid.uuid4().hex,
                         '--collect',*command],check=True,capture_output=True)
@@ -130,7 +133,15 @@ def apply(task):
             temporary = root/(name+'.new')
             shutil.copy2(stage/name,temporary)
             os.replace(temporary,root/name)
+        marker = root/'data/running-version'
+        marker.unlink(missing_ok=True)
         control('start')
+        for _ in range(30):
+            if marker.exists() and marker.read_text(encoding='ascii') == task['version']:
+                break
+            time.sleep(1)
+        else:
+            raise RuntimeError('Versão nova não confirmou inicialização.')
         time.sleep(5)
         if os.name == 'nt':
             import win32serviceutil

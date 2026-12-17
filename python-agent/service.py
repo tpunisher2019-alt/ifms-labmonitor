@@ -9,6 +9,8 @@ import win32serviceutil
 
 
 class LabMonitorPreview(win32serviceutil.ServiceFramework):
+    _exe_name_ = sys.executable
+    _exe_args_ = '"' + str(Path(__file__).resolve()) + '" --service'
     _svc_name_ = 'IFMSLabMonitorPython'
     _svc_display_name_ = 'IFMS LabMonitor Python'
     _svc_description_ = 'Monitoramento de ocorrências e inventário sob solicitação do IFMS.'
@@ -44,4 +46,10 @@ class LabMonitorPreview(win32serviceutil.ServiceFramework):
 
 
 if __name__ == '__main__':
-    win32serviceutil.HandleCommandLine(LabMonitorPreview)
+    if sys.argv[1:] == ['--service']:
+        import servicemanager
+        servicemanager.Initialize()
+        servicemanager.PrepareToHostSingle(LabMonitorPreview)
+        servicemanager.StartServiceCtrlDispatcher()
+    else:
+        win32serviceutil.HandleCommandLine(LabMonitorPreview)

@@ -1,5 +1,5 @@
 $ErrorActionPreference='Stop'
-$target='C:\ProgramData\IFMS\LabMonitorPython'
+$target='C:\ProgramData\IFMS\LabMonitorPythonV1'
 Stop-Service IFMSLabMonitorPython -ErrorAction SilentlyContinue
 & (Join-Path $target '.venv/Scripts/python.exe') (Join-Path $target 'service.py') remove
 if($LASTEXITCODE -ne 0){throw 'Falha ao remover serviço.'}

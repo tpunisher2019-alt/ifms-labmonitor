@@ -13,11 +13,11 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
     $elevatedCommand = "& '$escapedScript'"
     $encodedCommand = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($elevatedCommand))
     $elevated = Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-EncodedCommand',$encodedCommand) -Wait -PassThru
-    if ($elevated.ExitCode -eq 0) { Write-Host 'Agente Python instalado e iniciado, conectado ao site.' }
-    else { Write-Host 'Instalação falhou. Consulte C:\ProgramData\IFMS\LabMonitorPython\install.log, caso exista.' }
+    if ($elevated.ExitCode -eq 0) { Write-Host 'Agente Python instalado e iniciado, aguardando sincronizacao.' }
+    else { Write-Host 'Instalação falhou. Consulte C:\ProgramData\IFMS\LabMonitorPythonV1\install.log, caso exista.' }
     exit $elevated.ExitCode
 }
-$target = 'C:\ProgramData\IFMS\LabMonitorPython'
+$target = 'C:\ProgramData\IFMS\LabMonitorPythonV1'
 if (Test-Path $target) { throw 'Agente Python já instalado. Configurações e dados não serão sobrescritos.' }
 if (Get-Service -Name IFMSLabMonitorPython -ErrorAction SilentlyContinue) { throw 'Serviço já existente; instalação interrompida.' }
 New-Item -ItemType Directory -Path $target -Force | Out-Null
@@ -31,7 +31,7 @@ if (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'wheels')) { Copy-Item -Lite
 $basePython = $null
 # Only machine-wide runtimes can reliably be used by a SYSTEM service.
 foreach ($candidate in @('C:\Python314\python.exe','C:\Program Files\Python314\python.exe')) {
-    if (Test-Path -LiteralPath $candidate) {
+    if ((Test-Path -LiteralPath $candidate) -and (Get-AuthenticodeSignature -LiteralPath $candidate).Status -eq 'Valid') {
         & $candidate -c "import sys; assert sys.version_info[:2] == (3,14) and sys.maxsize > 2**32"
         if ($LASTEXITCODE -eq 0) { $basePython = $candidate; break }
     }
@@ -57,15 +57,8 @@ $interpreter = Join-Path $target '.venv\Scripts\python.exe'
 & $interpreter -m pip install --no-index --find-links (Join-Path $target 'wheels') --requirement (Join-Path $target 'requirements.txt')
 if ($LASTEXITCODE -ne 0) { & $interpreter -m pip install --requirement (Join-Path $target 'requirements.txt') }
 if ($LASTEXITCODE -ne 0) { throw 'Instalação de dependências falhou.' }
-# The native service host lives at the venv root and needs its runtime DLLs there.
-$runtimeFiles = & $interpreter -c "import json,sys,win32api,pywintypes,pythoncom; print(json.dumps([win32api.GetModuleFileName(sys.dllhandle),pywintypes.__file__,pythoncom.__file__]))"
-if ($LASTEXITCODE -ne 0) { throw 'Validação do runtime do serviço falhou.' }
-foreach ($runtimeFile in ($runtimeFiles | ConvertFrom-Json)) {
-    Copy-Item -LiteralPath $runtimeFile -Destination (Join-Path $target '.venv') -Force
-}
-foreach ($runtimeFile in (Get-ChildItem -LiteralPath (Split-Path $basePython -Parent) -Filter 'vcruntime*.dll')) {
-    Copy-Item -LiteralPath $runtimeFile.FullName -Destination (Join-Path $target '.venv') -Force
-}
+& $interpreter -c "import psutil, win32api, win32serviceutil, servicemanager, win32com.client"
+if ($LASTEXITCODE -ne 0) { throw 'Dependencias do servico indisponiveis.' }
 & $interpreter (Join-Path $target 'service.py') --startup auto install
 if ($LASTEXITCODE -ne 0) { throw 'Registro do serviço falhou.' }
 $legacyTasks = @()
@@ -79,17 +72,15 @@ try {
         }
     }
     $legacyRoot = 'C:\ProgramData\IFMS\LabMonitor'
-    $escapedLegacyRoot = [Regex]::Escape($legacyRoot)
+    $escapedLegacyRoot = [Regex]::Escape($legacyRoot + '\')
     Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $_.CommandLine -match $escapedLegacyRoot -and $_.CommandLine -match '(Agent|SessionWatcher)\.ps1' } | ForEach-Object { Stop-Process -Id $_.ProcessId -ErrorAction Stop }
-    if (Test-Path -LiteralPath (Join-Path $legacyRoot 'data')) {
-        & $interpreter (Join-Path $target 'agent.py') --migrate-legacy $legacyRoot
-        if ($LASTEXITCODE -ne 0) { throw 'Migração de dados falhou; agente antigo será reativado.' }
-    }
+    # V1 starts with a new identity and empty queue.
     $previewService = Get-Service IFMSLabMonitorPythonPreview -ErrorAction SilentlyContinue
     if ($previewService) { Stop-Service IFMSLabMonitorPythonPreview; Set-Service IFMSLabMonitorPythonPreview -StartupType Disabled }
     & sc.exe failure IFMSLabMonitorPython reset= 86400 actions= restart/60000/restart/60000/restart/60000 | Out-Null
     Start-Service -Name IFMSLabMonitorPython
     Start-Sleep -Seconds 5
+    if (-not (Test-Path -LiteralPath (Join-Path $target 'data/running-version'))) { throw 'O agente nao confirmou a inicializacao. Consulte service.log.' }
     if ((Get-Service IFMSLabMonitorPython).Status -ne 'Running') { throw 'Serviço não ficou ativo. Consulte service.log.' }
 } catch {
     Stop-Service IFMSLabMonitorPython -ErrorAction SilentlyContinue
@@ -97,6 +88,6 @@ try {
     foreach ($taskName in $legacyTasks) { Enable-ScheduledTask -TaskName $taskName | Out-Null; Start-ScheduledTask -TaskName $taskName }
     throw
 }
-Write-Host 'Agente Python instalado e conectado. Cadastro novo pode exigir aprovação no site.'
+Write-Host 'Agente Python instalado e iniciado. Cadastro novo pode exigir aprovação no site.'
 Write-Host 'Agente antigo parado; arquivos, credenciais e históricos preservados.'
 Stop-Transcript | Out-Null

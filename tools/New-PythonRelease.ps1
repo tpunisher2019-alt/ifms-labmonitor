@@ -4,7 +4,8 @@ $project=Split-Path $PSScriptRoot -Parent
 $resources=Join-Path $project 'outputs/python-resources'
 $output=Join-Path $project 'outputs'
 $stage=Join-Path ([IO.Path]::GetTempPath()) ('lm-python-release-'+[Guid]::NewGuid().ToString('N'))
-$version='3.0.0'
+$version = (Select-String -Path (Join-Path $project 'python-agent/agent.py') -Pattern "^VERSION = '([0-9.]+)'").Matches[0].Groups[1].Value
+if (-not $version) { throw 'Version missing' }
 try {
     New-Item -ItemType Directory -Path $stage -Force | Out-Null
     $core=@('agent.py','platform_features.py','update_worker.py','service.py')
@@ -29,7 +30,9 @@ try {
     }
     New-Item -ItemType Directory -Path $output -Force | Out-Null
     $zip=Join-Path $output "IFMS-LabMonitor-Python-$Platform-$version.zip"
-    Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -Force
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    if(Test-Path -LiteralPath $zip){ throw 'Release already built' }
+    [IO.Compression.ZipFile]::CreateFromDirectory($stage,$zip)
     Get-FileHash -LiteralPath $zip
 } finally {
     $resolved=[IO.Path]::GetFullPath($stage)

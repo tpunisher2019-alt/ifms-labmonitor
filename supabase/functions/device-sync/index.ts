@@ -85,6 +85,9 @@ Deno.serve(async (request) => {
 
   try {
     const body = await request.json();
+    if (body.agentRuntime !== "python" || body.agentChannel !== "ifms-v1" || body.action === "enroll") {
+      return json({error:"python_v1_required"}, 403);
+    }
     if (body.action === "request_enrollment") {
       const registrationSecret = request.headers.get("authorization")?.replace(/^Bearer\s+/i, "") ?? "";
       const installationId = String(body.installationId ?? "").trim();
@@ -105,6 +108,7 @@ Deno.serve(async (request) => {
         os_type: String(body.osType ?? "Windows").slice(0, 64),
         os_version: String(body.osVersion ?? "").slice(0, 255) || null,
         agent_version: String(body.agentVersion ?? "unknown").slice(0, 64),
+        agent_runtime: body.agentRuntime === "python" ? "python" : "powershell",
         last_requested_at: new Date().toISOString(),
       };
       let { data: enrollment } = await db.from("device_enrollment_requests").select("*")
@@ -177,6 +181,7 @@ Deno.serve(async (request) => {
           hostname,
           device_secret_hash: registrationHash,
           agent_version: metadata.agent_version,
+          agent_runtime: metadata.agent_runtime,
           os_type: metadata.os_type,
           os_version: metadata.os_version,
           hardware_fingerprint: metadata.hardware_fingerprint,
@@ -197,6 +202,7 @@ Deno.serve(async (request) => {
           hostname,
           device_secret_hash: registrationHash,
           agent_version: metadata.agent_version,
+          agent_runtime: metadata.agent_runtime,
           os_type: metadata.os_type,
           os_version: metadata.os_version,
           hardware_fingerprint: metadata.hardware_fingerprint,
@@ -264,7 +270,8 @@ Deno.serve(async (request) => {
 
     const deviceUpdate: Record<string, unknown> = {
       hostname: String(body.hostname ?? "unknown").slice(0, 255),
-      agent_version: String(body.agentVersion ?? "unknown"), last_seen_at: new Date().toISOString(),
+      agent_version: String(body.agentVersion ?? "unknown"),
+      agent_runtime: body.agentRuntime === "python" ? "python" : "powershell", last_seen_at: new Date().toISOString(),
       os_type: String(body.osType ?? "Windows").slice(0, 64),
       os_version: String(body.osVersion ?? "").slice(0, 255) || null,
       primary_mac: strings(body.macAddresses)[0] ?? null,
@@ -376,16 +383,18 @@ Deno.serve(async (request) => {
           }).eq("job_id", job.id).eq("device_id", deviceId).eq("status", "pending");
           continue;
         }
-        const { data: signed } = await db.storage.from("agent-releases").createSignedUrl(release.storage_path, 900);
-        if (!signed?.signedUrl) continue;
-        Object.assign(payload, { version: release.version, platform: release.platform, sha256: release.sha256, downloadUrl: signed.signedUrl });
+        if (!/^\d+\.\d+\.\d+$/.test(release.version) || release.storage_path !== "python/"+release.platform+"/"+release.version+".zip") continue;
+        const url = "https://github.com/tpunisher2019-alt/ifms-labmonitor/releases/download/python-v"+release.version+"/IFMS-LabMonitor-Python-"+release.platform+"-"+release.version+".zip";
+        Object.assign(payload, {version:release.version,platform:release.platform,sha256:release.sha256,downloadUrl:url});
       }
-      await db.from("device_jobs").update({ status: "leased", leased_at: new Date().toISOString() })
-        .eq("job_id", job.id).eq("device_id", deviceId).eq("status", "pending");
+      const {data:lease} = await db.from("device_jobs").update({ status: "leased", leased_at: new Date().toISOString() })
+        .eq("job_id", job.id).eq("device_id", deviceId).eq("status", "pending").select("job_id").maybeSingle();
+      if (!lease) continue;
       jobs.push({ id: job.id, type: job.type, payload });
+      if (job.type === 'agent_update') break;
     }
     let nameAssignment = null;
-    if (validActiveMac && platformFromOsType(body.osType) === "windows") {
+    if (!jobs.some(job=>job.type==="agent_update") && validActiveMac && platformFromOsType(body.osType) === "windows") {
       const { data: binding, error: bindingError } = await db.from("device_name_bindings")
         .select("mac,desired_hostname,revision,status").eq("device_id", deviceId).eq("enabled", true).maybeSingle();
       if (bindingError) return json({ error: "name_lookup_failed" }, 503);

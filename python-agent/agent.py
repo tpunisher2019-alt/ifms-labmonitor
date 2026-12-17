@@ -18,7 +18,7 @@ import urllib.request
 import uuid
 from datetime import datetime, timezone
 
-VERSION = '3.0.0'
+VERSION = '1.0.0'
 BASE = Path(__file__).resolve().parent
 import platform_features as features
 
@@ -141,7 +141,7 @@ def match_rule(process, rule):
     if not rule.get('enabled'):
         return False
     match = rule.get('match', {})
-    if process['name'].casefold() in [name.casefold() for name in match.get('processNames', [])]:
+    if (process.get('name') or '').casefold() in [name.casefold() for name in match.get('processNames', [])]:
         return True
     try:
         return bool(match.get('pathRegex') and re.search(match['pathRegex'], process.get('exe') or ''))
@@ -170,7 +170,7 @@ def scan_processes(store, policy):
                                 'firstSeenAtUtc':previous.get(key,{}).get('firstSeenAtUtc',now()),'lastSeenAtUtc':now()}
                 if key not in previous:
                     queue_event(store, 'ProhibitedApplicationDetected', user, current[key])
-        except (psutil.NoSuchProcess, psutil.AccessDenied):
+        except (psutil.NoSuchProcess, psutil.AccessDenied, OSError):
             continue
     for key, item in previous.items():
         if key not in current:
@@ -288,12 +288,12 @@ class Client:
             raise RuntimeError('Credencial pertence a outro hardware. Faça recadastro; não copie dados da imagem.')
         if not identity:
             if not allow_enrollment:
-                raise RuntimeError('Cadastro piloto exige --allow-enrollment e agente antigo parado.')
+                raise RuntimeError('Cadastro agente exige --allow-enrollment e agente antigo parado.')
             pending = store.get('enrollment')
             if not pending or pending['installationId'] != metadata['installationId']:
                 pending = {'registrationSecret': secrets.token_hex(32), 'installationId': metadata['installationId']}
                 store.set('enrollment', pending)
-            response = self.post(dict(metadata, action='request_enrollment', agentVersion=VERSION,agentRuntime='python'), pending)
+            response = self.post(dict(metadata, action='request_enrollment', agentVersion=VERSION,agentRuntime='python',agentChannel='ifms-v1'), pending)
             if response.get('enrollmentStatus') != 'authorized':
                 raise RuntimeError('Cadastro aguardando aprovação no painel.')
             identity = {'deviceId': response['deviceId'], 'deviceSecret': pending['registrationSecret']}
@@ -301,10 +301,10 @@ class Client:
             store.set('identity_hardware',fingerprint)
         batch = store.batch()
         snapshot = store.get('pending_inventory')
-        response = self.post(dict(metadata, action='sync', agentVersion=VERSION,agentRuntime='python', sentAtUtc=now(), items=[item for _, item in batch], inventory=snapshot), identity)
+        response = self.post(dict(metadata, action='sync', agentVersion=VERSION,agentRuntime='python',agentChannel='ifms-v1', sentAtUtc=now(), items=[item for _, item in batch], inventory=snapshot), identity)
         if response.get('reEnrollmentRequired'):
             # Never rotate or discard a credential automatically during a pilot.
-            raise RuntimeError('Identidade recusada; interrompa o piloto e confira o cadastro.')
+            raise RuntimeError('Identidade recusada; interrompa o agente e confira o cadastro.')
         if not response.get('accepted'):
             raise RuntimeError('Servidor não confirmou o recebimento.')
         if fingerprint:
@@ -343,8 +343,11 @@ def legacy_running():
     import psutil
     for process in psutil.process_iter(['pid', 'cmdline']):
         try:
-            command = ' '.join(process.info.get('cmdline') or []).casefold()
-            if process.pid != os.getpid() and ('agent.ps1' in command or ('labmonitor' in command and 'agent.py' in command)):
+            args = process.info.get('cmdline') or []
+            command = ' '.join(args).casefold()
+            if not any(Path(arg).name.lower() in ('agent.py','agent.ps1') for arg in args):
+                continue
+            if process.pid not in (os.getpid(), os.getppid()) and ('agent.ps1' in command or ('labmonitor' in command and 'agent.py' in command)):
                 return True
         except (psutil.AccessDenied, psutil.NoSuchProcess):
             continue
@@ -365,6 +368,8 @@ def run(config, root, policy, once=False, allow_enrollment=False):
     store = Store(root)
     client = Client(config) if config.get('enabled') else None
     next_sync = 0
+    retry_after = 0
+    (store.root/'running-version').write_text(VERSION,encoding='ascii')
     while True:
         try:
             scan_processes(store, policy)
@@ -372,9 +377,11 @@ def run(config, root, policy, once=False, allow_enrollment=False):
             collect_update_results(store)
         except Exception as error:
             print('Coleta pendente:',type(error).__name__,flush=True)
-        if client and time.monotonic() >= next_sync:
+        tick = time.monotonic()
+        urgent = store.db.execute('select 1 from outbox limit 1').fetchone()
+        if client and tick >= retry_after and (tick >= next_sync or urgent):
             if legacy_running():
-                raise RuntimeError('Outro agente foi iniciado; piloto conectado interrompido.')
+                raise RuntimeError('Outro agente foi iniciado; agente conectado interrompido.')
             try:
                 follow_up = client.sync(store, registration(), allow_enrollment or config.get('allowEnrollment',False))
                 store.set('last_sync',{'at':now(),'status':'accepted','version':VERSION})
@@ -384,7 +391,9 @@ def run(config, root, policy, once=False, allow_enrollment=False):
                 follow_up = False
                 detail = str(error)[:500] if isinstance(error,(RuntimeError,ValueError)) else 'Falha de conexão/autenticação; tentativa será repetida.'
                 store.set('last_sync',{'at':now(),'status':'pending','errorType':type(error).__name__,'message':detail})
-            next_sync = time.monotonic() + (30 if follow_up else max(60,config.get('syncIntervalSeconds',1200)))
+                retry_after = time.monotonic() + 1200
+            next_sync = time.monotonic() + (30 if follow_up else max(1200,config.get('syncIntervalSeconds',1200)))
+            retry_after = max(retry_after,time.monotonic()+30)
         if once:
             store.db.close()
             break
@@ -399,16 +408,9 @@ def main():
     parser.add_argument('--once', action='store_true')
     parser.add_argument('--diagnose', action='store_true')
     parser.add_argument('--allow-enrollment', action='store_true')
-    parser.add_argument('--migrate-legacy',type=Path)
     args = parser.parse_args()
     if args.diagnose:
         print(json.dumps(registration(), indent=2))
-        return
-    if args.migrate_legacy:
-        store = Store(args.data)
-        features.migrate_legacy(store,args.migrate_legacy,registration())
-        store.db.close()
-        print('Dados importados; arquivos antigos preservados.')
         return
     config, policy = json.loads(args.config.read_text()), json.loads(args.policy.read_text())
     run(config, args.data, policy, args.once, args.allow_enrollment)

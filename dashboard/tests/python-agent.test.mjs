@@ -6,10 +6,10 @@ const root=new URL('../../',import.meta.url);
 test('Python releases cannot select PowerShell or old Linux machines',async()=>{
   const app=await readFile(new URL('dashboard/github-pages/app.js',root),'utf8');
   const helpers=app.slice(app.indexOf('const platformFromOs ='),app.indexOf('function message('));
-  const state={devices:[{id:'new',os_type:'Windows',agent_version:'3.0.0'},
+  const state={devices:[{id:'new',os_type:'Windows',agent_version:'1.0.0',agent_runtime:'python'},
     {id:'old',os_type:'Windows',agent_version:'2.3.4'},
-    {id:'linux',os_type:'Linux',agent_version:'3.0.0'}],
-    releases:[{id:'py',version:'3.0.1'},{id:'ps',version:'2.3.4'}],
+    {id:'linux',os_type:'Linux',agent_version:'1.0.0',agent_runtime:'python'}],
+    releases:[{id:'py',version:'1.0.1'},{id:'ps',version:'1.0.0'}],
     selected:new Set(['new','old','linux']),updatePlatform:'windows'};
   const element={value:'py'};
   const context={state,$:()=>element};
@@ -19,9 +19,9 @@ test('Python releases cannot select PowerShell or old Linux machines',async()=>{
   assert.deepEqual(Array.from(context.ids()),['linux']);
   assert.equal(context.support(),true);
   element.value='ps';
-  assert.equal(context.support(),false);
+  assert.deepEqual(Array.from(context.ids()),[]);
   state.updatePlatform='windows';
-  assert.deepEqual(Array.from(context.ids()),['old']);
+  assert.deepEqual(Array.from(context.ids()),[]);
 });
 test('server checks agent family before leasing Python updates',async()=>{
   const source=await readFile(new URL('supabase/functions/device-sync/index.ts',root),'utf8');

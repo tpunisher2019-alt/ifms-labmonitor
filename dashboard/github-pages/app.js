@@ -13,12 +13,16 @@ const ago = (iso) => { const minutes = Math.max(0, Math.round((Date.now() - new 
 const formatBytes = (bytes) => { const value = Number(bytes || 0); if (value < 1024) return `${value} bytes`; if (value < 1048576) return `${(value / 1024).toFixed(1)} KB`; if (value < 1073741824) return `${(value / 1048576).toFixed(1)} MB`; return `${(value / 1073741824).toFixed(2)} GB`; };
 const platformFromOs = (value) => { const os = String(value || "").trim().toLowerCase(); if (os.startsWith("win")) return "windows"; if (["linux", "debian", "ubuntu"].includes(os)) return "linux"; return os; };
 const platformLabel = (value) => value === "windows" ? "Windows" : "Linux";
-// The 3.x agent family is Python; initial migration from 1.x/2.x is manual.
-const pythonVersion = (value) => /^v?\d+\.\d+\.\d+$/.test(String(value || "")) && Number(String(value).replace(/^v/,"").split(".")[0]) >= 3;
+const pythonVersion = (value) => /^\d+\.\d+\.\d+$/.test(String(value || ""));
+const newer = (target, current) => {
+  if (!pythonVersion(target) || !pythonVersion(current)) return false;
+  const delta = target.split(".").map((part,i)=>Number(part)-Number(current.split(".")[i]));
+  return (delta.find(n=>n!==0) || 0)>0;
+};
 const selectedRelease = () => state.releases.find((release) => release.id === $("release-select").value);
-const compatibleUpdateDevices = () => state.devices.filter((device) => platformFromOs(device.os_type) === state.updatePlatform && (!selectedRelease() || pythonVersion(device.agent_version) === pythonVersion(selectedRelease().version)));
+const compatibleUpdateDevices = () => state.devices.filter((device) => platformFromOs(device.os_type) === state.updatePlatform && (!selectedRelease() || device.agent_runtime === "python" && newer(selectedRelease().version,device.agent_version)));
 const compatibleSelectedIds = () => compatibleUpdateDevices().filter((device) => state.selected.has(device.id)).map((device) => device.id);
-const remoteUpdateSupported = () => state.updatePlatform === "windows" || pythonVersion(selectedRelease()?.version);
+const remoteUpdateSupported = () => ["windows","linux"].includes(state.updatePlatform);
 
 function message(text, error = false) { const el = $("app-message"); el.textContent = text; el.className = `message${error ? " error" : ""}`; el.hidden = !text; }
 function loginMessage(text) { const el = $("login-message"); el.textContent = text; el.hidden = !text; }
@@ -48,7 +52,7 @@ async function loadData() {
   message("");
   const storageMetricsRequest = state.profile.role === "admin" ? adminFunction("metrics").then((result) => ({ data: result.metrics, error: null })).catch((error) => ({ data: null, error })) : Promise.resolve({ data: null, error: null });
   const results = await Promise.all([
-    supabase.from("devices").select("id,hostname,agent_version,status,last_seen_at,inventory_collected_at,os_type,os_version,primary_mac,local_ip_addresses,active_mac,active_adapter_name").order("hostname"),
+    supabase.from("devices").select("id,hostname,agent_version,agent_runtime,status,last_seen_at,inventory_collected_at,os_type,os_version,primary_mac,local_ip_addresses,active_mac,active_adapter_name").order("hostname"),
     supabase.from("device_events").select("event_id,occurred_at,event_type,user_name,payload,devices(hostname)").order("occurred_at", { ascending: false }).limit(100),
     supabase.from("software_inventory").select("device_id,inventory_key,name,version,publisher,scope,architecture,devices(hostname)").order("name").limit(5000),
     supabase.from("agent_releases").select("id,version,platform,active,created_at").order("created_at", { ascending: false }),
@@ -84,14 +88,16 @@ function render() {
   $("software-device").innerHTML = '<option value="">Todos os computadores</option>' + state.devices.map((d) => `<option value="${esc(d.id)}">${esc(d.hostname)}</option>`).join("");
   $("inventory-count").textContent = `${state.software.length} instalações`; renderSoftware();
   $("update-platform-select").value = state.updatePlatform;
+  const previousRelease = $("release-select").value;
   const platformReleases = state.releases.filter((release) => release.active && release.platform === state.updatePlatform);
   $("release-select").innerHTML = `<option value="">${platformReleases.length ? "Selecione uma versão" : `Nenhuma versão ${platformLabel(state.updatePlatform)} publicada`}</option>` + platformReleases.map((release) => `<option value="${esc(release.id)}">${platformLabel(release.platform)} • versão ${esc(release.version)}</option>`).join("");
+  if (platformReleases.some(r=>r.id===previousRelease)) $("release-select").value=previousRelease;
   $("remote-update-status").textContent = remoteUpdateSupported() ? (state.remoteUpdatesEnabled ? "Atualizações habilitadas" : "Atualizações desabilitadas") : "Linux: instalação manual";
   $("remote-update-status").className = `badge ${remoteUpdateSupported() && state.remoteUpdatesEnabled ? "active" : "inactive"}`;
   $("toggle-remote-updates").hidden = !remoteUpdateSupported();
   $("toggle-remote-updates").textContent = state.remoteUpdatesEnabled ? "Desabilitar atualizações" : "Habilitar atualizações";
   $("send-update").textContent = remoteUpdateSupported() ? "Aplicar atualização" : "Instalação manual";
-  const updateDevices = compatibleUpdateDevices();
+  const updateDevices = state.devices.filter(d=>platformFromOs(d.os_type)===state.updatePlatform);
   $("update-device-rows").innerHTML = updateDevices.map((d) => `<tr><td><input class="device-check" type="checkbox" aria-label="Selecionar ${esc(d.hostname)} para atualização" data-device="${esc(d.id)}" ${state.selected.has(d.id) ? "checked" : ""}></td><td><b>${esc(d.hostname)}</b></td><td>${esc(d.os_type || platformLabel(state.updatePlatform))}</td><td>v${esc(d.agent_version)}</td><td><span class="status ${isOnline(d) ? "online" : ""}"><i></i>${isOnline(d) ? "Online" : "Offline"}</span></td><td>${ago(d.last_seen_at)}</td></tr>`).join("") || emptyRow(6, `Nenhum computador ${platformLabel(state.updatePlatform)} cadastrado.`);
   renderJobHistory();
   renderStorageMetrics();
@@ -172,7 +178,7 @@ function updateActionButtons() {
   $("remote-update-status").textContent = remoteUpdateSupported() ? (state.remoteUpdatesEnabled ? "Atualizações habilitadas" : "Atualizações desabilitadas") : "Linux antigo: instalação manual";
   $("remote-update-status").className = `badge ${remoteUpdateSupported() && state.remoteUpdatesEnabled ? "active" : "inactive"}`;
   const compatible = new Set(compatibleUpdateDevices().map((device)=>device.id));
-  document.querySelectorAll("#update-device-rows .device-check").forEach((box)=>{ box.disabled = !compatible.has(box.dataset.device); box.title = box.disabled ? "A migração inicial para Python exige o instalador completo." : ""; });
+  document.querySelectorAll("#update-device-rows .device-check").forEach((box)=>{ box.disabled = !compatible.has(box.dataset.device); box.title = box.disabled ? "Selecione uma versão Python superior à instalada." : ""; });
 }
 function bindDeviceChecks() { document.querySelectorAll(".device-check").forEach((box) => box.addEventListener("change", () => { box.checked ? state.selected.add(box.dataset.device) : state.selected.delete(box.dataset.device); document.querySelectorAll(`.device-check[data-device="${CSS.escape(box.dataset.device)}"]`).forEach((peer) => { peer.checked = box.checked; }); updateActionButtons(); })); updateActionButtons(); }
 
@@ -202,7 +208,7 @@ function renderMachineNames() {
     try { await adminFunction(enabled ? "save_device_name" : "disable_device_name", { deviceId: device.id, mac: device.active_mac, hostname, enabled }); await loadData(); message(enabled ? "Nome vinculado. Aplicação na próxima sincronização do agente." : "Automação de nome desabilitada. Uma reinicialização já agendada não é cancelada."); } catch { message("Não foi possível salvar. Verifique se o MAC ainda é o ativo ou se o nome já está vinculado a outro PC.", true); } finally { button.disabled = false; }
   }));
 }
-async function downloadRelease() { const releaseId = $("release-select").value; if (!releaseId) return; const button = $("download-release"); button.disabled = true; button.textContent = "Preparando..."; try { const result = await adminFunction("release_download", { releaseId }); if (!result?.downloadUrl) throw new Error("missing_download_url"); const link = document.createElement("a"); link.href = result.downloadUrl; link.download = result.fileName || "IFMS-LabMonitor.zip"; document.body.appendChild(link); link.click(); link.remove(); message("Download iniciado. O link temporário expira em 5 minutos."); } catch { message("Não foi possível preparar o download desta versão.", true); } finally { button.textContent = "Baixar versão"; updateActionButtons(); } }
+async function downloadRelease() { const releaseId = $("release-select").value; if (!releaseId) return; const button = $("download-release"); button.disabled = true; button.textContent = "Preparando..."; try { const result = await adminFunction("release_download", { releaseId }); if (!result?.downloadUrl) throw new Error("missing_download_url"); const link = document.createElement("a"); link.href = result.downloadUrl; link.download = result.fileName || "IFMS-LabMonitor.zip"; document.body.appendChild(link); link.click(); link.remove(); message("Download solicitado ao GitHub."); } catch { message("Não foi possível preparar o download desta versão.", true); } finally { button.textContent = "Baixar versão"; updateActionButtons(); } }
 async function loadUsers() { try { const data = await adminFunction("list"); message(""); $("user-rows").innerHTML = (data.users || []).map((u) => `<tr><td><b>${esc(u.full_name)}</b></td><td>${esc(u.email)}</td><td><span class="badge ${esc(u.role)}">${u.role === "admin" ? "Administrador" : "Monitor"}</span></td><td><span class="badge ${u.active ? "active" : "inactive"}">${u.active ? "Ativo" : "Inativo"}</span></td><td><div class="user-actions"><button class="button user-toggle" data-id="${esc(u.id)}" data-active="${!u.active}" ${u.id === state.profile.id ? "disabled" : ""}>${u.active ? "Desativar" : "Reativar"}</button><button class="button danger user-delete" data-id="${esc(u.id)}" data-name="${esc(u.full_name)}" ${u.id === state.profile.id ? "disabled" : ""}>Remover</button></div></td></tr>`).join("") || emptyRow(5, "Nenhum usuário cadastrado."); document.querySelectorAll(".user-toggle").forEach((button) => button.addEventListener("click", async () => { await adminFunction("update", { userId: button.dataset.id, active: button.dataset.active === "true" }); await loadUsers(); })); document.querySelectorAll(".user-delete").forEach((button) => button.addEventListener("click", async () => { if (!window.confirm(`Remover permanentemente o usuário ${button.dataset.name}?`)) return; try { await adminFunction("delete", { userId: button.dataset.id }); message("Usuário removido permanentemente."); await loadUsers(); } catch { message("Não foi possível remover o usuário. O último administrador não pode ser excluído.", true); } })); } catch { message("Não foi possível carregar os usuários.", true); } }
 
 $("login-form").addEventListener("submit", async (event) => { event.preventDefault(); loginMessage(""); const { data, error } = await supabase.auth.signInWithPassword({ email: $("login-email").value.trim(), password: $("login-password").value }); if (error) return loginMessage("E-mail ou senha inválidos."); await enterApp(data.user); });
